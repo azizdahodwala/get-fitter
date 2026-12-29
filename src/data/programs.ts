@@ -4,6 +4,7 @@
 //
 // Programs assume a condo gym: dumbbells, a bench and a pull-up bar. Some
 // standalone routines need a barbell, kettlebell or gym machines; their notes say so.
+import { BOOK_ROUTINES } from './book-programs';
 
 export type Level = 'beginner' | 'intermediate' | 'advanced' | 'seasoned';
 
@@ -18,12 +19,32 @@ export function levelLabel(level: Level | null | undefined) {
   return LEVELS.find((l) => l.value === level)?.label ?? 'Not set';
 }
 
-export type StarterItem = { id: string; sets: number; reps?: number; seconds?: number };
+/** What one week of a week-by-week plan asks for. */
+export type WeekTarget = { sets: number; reps?: number; seconds?: number; rest?: number };
+
+export type StarterItem = {
+  id: string;
+  sets: number;
+  reps?: number;
+  seconds?: number;
+  /** Shown instead of "sets × reps" when that can't say it: "2–3 × 10–12", "4 × AMAP". */
+  scheme?: string;
+  /** Rest after each set in seconds, and the top of the range if there is one. */
+  rest?: number;
+  restMax?: number;
+  /** Order within the workout: "1", or "2A" and "2B" for a superset. */
+  label?: string;
+  /** How to do it in this routine, on top of the exercise's own steps. */
+  cue?: string;
+  /** Targets that change week by week; week 1 matches the fields above. */
+  weeks?: WeekTarget[];
+};
 export type StarterRoutine = {
   key: string;
   name: string;
   notes: string;
-  level: Level;
+  /** null for the book programs (book-programs.ts), which aren't grouped by level. */
+  level: Level | null;
   items: StarterItem[];
   /**
    * Index of the migration that seeds this routine (db/schema.ts). Routines
@@ -802,6 +823,7 @@ export const EXTRA_ROUTINES: StarterRoutine[] = [
 export const STARTER_ROUTINES: StarterRoutine[] = [
   ...PROGRAMS.flatMap((p) => p.routines.map((r) => ({ ...r, level: p.level }))),
   ...EXTRA_ROUTINES,
+  ...BOOK_ROUTINES,
 ];
 
 const STARTER_ORDER = new Map(STARTER_ROUTINES.map((r, i) => [r.key, i]));

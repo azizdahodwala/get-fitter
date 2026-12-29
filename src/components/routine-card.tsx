@@ -14,6 +14,8 @@ function equipmentSummary(ids: string[]) {
 
 export function RoutineCard({ routine, onStart }: { routine: RoutineSummary; onStart: () => void }) {
   const n = routine.exerciseIds.length;
+  // Each exercise once, and only those with a picture.
+  const thumbs = [...new Set(routine.exerciseIds)].filter((id) => getExercise(id)?.gif).slice(0, 5);
   return (
     // No button role here: the card contains a Start button, and buttons can't nest on web.
     <Pressable
@@ -23,7 +25,7 @@ export function RoutineCard({ routine, onStart }: { routine: RoutineSummary; onS
       <Card style={styles.card}>
         <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
           <View style={{ flex: 1, gap: 2 }}>
-            <Text variant="heading" numberOfLines={1}>
+            <Text variant="heading" numberOfLines={2}>
               {routine.name}
             </Text>
             <Text variant="caption" numberOfLines={1}>
@@ -33,14 +35,14 @@ export function RoutineCard({ routine, onStart }: { routine: RoutineSummary; onS
           </View>
           <Button title="Start" icon="play" size="sm" onPress={onStart} disabled={!n} />
         </Row>
-        {n ? (
+        {thumbs.length ? (
           <Row gap={6}>
-            {routine.exerciseIds.slice(0, 5).map((id, i) => (
-              <ExerciseThumb key={`${id}-${i}`} id={id} size={44} />
+            {thumbs.map((id) => (
+              <ExerciseThumb key={id} id={id} size={44} />
             ))}
-            {n > 5 ? (
+            {n > thumbs.length ? (
               <Text variant="caption" style={{ marginLeft: 4 }}>
-                +{n - 5}
+                +{n - thumbs.length}
               </Text>
             ) : null}
           </Row>

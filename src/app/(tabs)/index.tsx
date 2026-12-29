@@ -8,6 +8,7 @@ import { PlanCard } from '@/components/plan-card';
 import { RoutineCard } from '@/components/routine-card';
 import { Button, Card, Chip, Icon, Row, Screen, SectionHeader, Text } from '@/components/ui';
 import { Radius, Spacing } from '@/constants/theme';
+import { BOOK_PROGRAMS } from '@/data/book-programs';
 import { byStarterOrder, LEVELS, levelLabel, type Level } from '@/data/programs';
 import { getActiveWorkout, listRoutines, type RoutineSummary, type Workout } from '@/db/repo';
 import { useTheme } from '@/hooks/use-theme';
@@ -118,6 +119,22 @@ export default function WorkoutsScreen() {
         </Text>
       )}
 
+      <SectionHeader title="Men's Health Big Book" />
+      <View style={styles.tiles}>
+        {BOOK_PROGRAMS.map((p) => (
+          <Pressable
+            key={p.key}
+            accessibilityRole="button"
+            onPress={() => router.push({ pathname: '/program/[key]', params: { key: p.key } })}
+            style={({ pressed }) => [styles.tile, pressed && { opacity: 0.7 }]}>
+            <Card style={styles.tileCard}>
+              <Text variant="label">{p.name}</Text>
+              <Text variant="caption">{p.meta}</Text>
+            </Card>
+          </Pressable>
+        ))}
+      </View>
+
       <SectionHeader title="More routines" />
       <ScrollView
         horizontal
@@ -138,6 +155,10 @@ export default function WorkoutsScreen() {
 }
 
 const styles = StyleSheet.create({
+  tiles: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  // Two to a row: just under half, so the gap fits, then grown to fill.
+  tile: { flexBasis: '45%', flexGrow: 1 },
+  tileCard: { flex: 1, gap: 2 },
   active: {
     marginTop: Spacing.three,
     borderRadius: Radius.lg,

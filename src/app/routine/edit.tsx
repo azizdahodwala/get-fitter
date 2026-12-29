@@ -22,7 +22,12 @@ import { formatDuration, formatWeight, parseCount, parseDuration, parseWeight } 
 import { goBack } from '@/lib/nav';
 import { useSettings } from '@/lib/settings';
 
-type DraftItem = RoutineItemInput & { key: string; mode: TrackingMode };
+type DraftItem = RoutineItemInput & {
+  key: string;
+  mode: TrackingMode;
+  /** The mode it had when loaded or added, to tell whether the user changed it. */
+  savedMode: TrackingMode;
+};
 
 let keySeq = 0;
 const nextKey = () => `k${keySeq++}`;
@@ -46,7 +51,12 @@ export default function EditRoutineScreen() {
       if (found) {
         setName(found.routine.name);
         setNotes(found.routine.notes ?? '');
-        setItems(found.items.map((it) => ({ ...it, key: nextKey(), mode: itemMode(it, prefs) })));
+        setItems(
+          found.items.map((it) => {
+            const mode = itemMode(it, prefs);
+            return { ...it, key: nextKey(), mode, savedMode: mode };
+          }),
+        );
       }
       setLoaded(true);
     })();
@@ -65,6 +75,7 @@ export default function EditRoutineScreen() {
         seconds: mode === 'time' ? 30 : null,
         weight_kg: null,
         mode,
+        savedMode: mode,
       });
     }
     setItems((cur) => [...cur, ...added]);
@@ -73,9 +84,12 @@ export default function EditRoutineScreen() {
   const patch = (key: string, p: Partial<DraftItem>) =>
     setItems((cur) => cur.map((it) => (it.key === key ? { ...it, ...p } : it)));
 
+  // A new target replaces the planned one, whether that's a range or a week-by-week plan.
+  const retarget = (key: string, p: Partial<DraftItem>) => patch(key, { ...p, scheme: null, weeks: null });
+
   // Switching mode keeps the targets that still make sense and fills in defaults.
   const changeMode = (it: DraftItem, mode: TrackingMode) =>
-    patch(it.key, {
+    (mode === 'time' || it.mode === 'time' ? retarget : patch)(it.key, {
       mode,
       reps: mode === 'time' ? null : (it.reps ?? 10),
       seconds: mode === 'time' ? (it.seconds ?? 30) : null,
@@ -98,16 +112,10 @@ export default function EditRoutineScreen() {
         id: routineId,
         name: name.trim(),
         notes: notes.trim() || null,
-        items: items.map(({ exercise_id, sets, reps, seconds, weight_kg }) => ({
-          exercise_id,
-          sets,
-          reps,
-          seconds,
-          weight_kg,
-        })),
+        items,
       });
       // Remember the chosen mode so workouts log the exercise the same way.
-      for (const it of items) await setExerciseMode(db, it.exercise_id, it.mode);
+      for (const it of items) if (it.mode !== it.savedMode) await setExerciseMode(db, it.exercise_id, it.mode);
       if (routineId) goBack();
       else router.replace({ pathname: '/routine/[id]', params: { id: String(savedId) } });
     } finally {
@@ -154,6 +162,7 @@ export default function EditRoutineScreen() {
             <Row>
               <ExerciseThumb id={it.exercise_id} size={44} />
               <Text variant="label" numberOfLines={2} style={{ flex: 1 }}>
+                {it.superset ? `${it.superset}. ` : ''}
                 {displayName(ex)}
               </Text>
               <IconButton icon="up" label="Move up" onPress={() => move(index, -1)} />
@@ -170,11 +179,11 @@ export default function EditRoutineScreen() {
               <View style={styles.field}>
                 <Text variant="caption">SETS</Text>
                 <Row gap={2}>
-                  <IconButton icon="minus" label="Fewer sets" onPress={() => patch(it.key, { sets: Math.max(1, it.sets - 1) })} />
+                  <IconButton icon="minus" label="Fewer sets" onPress={() => retarget(it.key, { sets: Math.max(1, it.sets - 1) })} />
                   <Text variant="label" style={{ minWidth: 18, textAlign: 'center' }}>
                     {it.sets}
                   </Text>
-                  <IconButton icon="add" label="More sets" onPress={() => patch(it.key, { sets: Math.min(20, it.sets + 1) })} />
+                  <IconButton icon="add" label="More sets" onPress={() => retarget(it.key, { sets: Math.min(20, it.sets + 1) })} />
                 </Row>
               </View>
               <View style={styles.field}>
@@ -182,7 +191,7 @@ export default function EditRoutineScreen() {
                 <TextInput
                   key={`${it.key}-${it.mode}`}
                   defaultValue={timed ? (it.seconds ? formatDuration(it.seconds) : '') : String(it.reps ?? '')}
-                  onChangeText={(t) => patch(it.key, timed ? { seconds: parseDuration(t) } : { reps: parseCount(t) })}
+                  onChangeText={(t) => retarget(it.key, timed ? { seconds: parseDuration(t) } : { reps: parseCount(t) })}
                   keyboardType={timed ? 'numbers-and-punctuation' : 'number-pad'}
                   placeholder={timed ? '0:30' : '—'}
                   placeholderTextColor={theme.textSecondary}
@@ -207,6 +216,13 @@ export default function EditRoutineScreen() {
                 </View>
               ) : null}
             </Row>
+            {it.weeks ? (
+              <Text variant="caption">
+                Week 1 of {it.weeks.length} shown. Changing the sets, reps or time replaces the week-by-week plan.
+              </Text>
+            ) : it.scheme ? (
+              <Text variant="caption">Planned as {it.scheme}. Changing the sets, reps or time replaces that.</Text>
+            ) : null}
           </Card>
         );
       })}

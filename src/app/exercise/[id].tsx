@@ -6,7 +6,7 @@ import { Linking, StyleSheet, View } from 'react-native';
 import { ProgressBars } from '@/components/progress-bars';
 import { Button, Card, EmptyState, ExerciseThumb, Icon, Row, Screen, SectionHeader, Tag, Text } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
-import { displayName, getExercise, titleCase, youtubeSearchUrl, type TrackingMode } from '@/data/catalog';
+import { displayName, getExercise, isCustom, titleCase, youtubeSearchUrl, type TrackingMode } from '@/data/catalog';
 import {
   addExercisesToWorkout,
   getActiveWorkout,
@@ -92,9 +92,11 @@ export default function ExerciseScreen() {
 
   return (
     <Screen>
-      <View style={styles.media}>
-        <ExerciseThumb id={exercise.id} size={300} animate />
-      </View>
+      {exercise.gif ? (
+        <View style={styles.media}>
+          <ExerciseThumb id={exercise.id} size={300} animate />
+        </View>
+      ) : null}
       <Text variant="title">{displayName(exercise)}</Text>
       <Row style={styles.tags}>
         {exercise.target.map((t) => (
@@ -112,6 +114,9 @@ export default function ExerciseScreen() {
       ) : null}
 
       <View style={styles.actions}>
+        {exercise.gif ? null : (
+          <Text variant="caption">No animation for this one: follow the steps below, or watch a video.</Text>
+        )}
         <Button
           title="Watch full video on YouTube"
           icon="video"
@@ -190,9 +195,11 @@ export default function ExerciseScreen() {
         </>
       ) : null}
 
-      <Text variant="caption" style={{ marginTop: Spacing.four, textAlign: 'center' }}>
-        Exercise data and animation: ExerciseDB
-      </Text>
+      {exercise.gif ? (
+        <Text variant="caption" style={{ marginTop: Spacing.four, textAlign: 'center' }}>
+          {isCustom(exercise) ? 'Animation: ExerciseDB' : 'Exercise data and animation: ExerciseDB'}
+        </Text>
+      ) : null}
     </Screen>
   );
 }

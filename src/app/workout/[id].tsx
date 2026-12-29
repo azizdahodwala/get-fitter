@@ -4,6 +4,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Elapsed } from '@/components/elapsed';
+import { NotesField } from '@/components/notes-field';
 import { RestTimer } from '@/components/rest-timer';
 import { COL, SetRowView } from '@/components/set-row';
 import { Button, Card, EmptyState, ExerciseThumb, Icon, IconButton, Row, Screen, Segmented, Text } from '@/components/ui';
@@ -18,6 +19,8 @@ import {
   getWorkout,
   removeWorkoutExercise,
   renameWorkout,
+  saveExerciseNotes,
+  saveWorkoutNotes,
   setWorkoutExerciseMode,
   type SetRow,
   type SetValues,
@@ -29,6 +32,7 @@ import { confirm, haptics } from '@/lib/dialogs';
 import { pickExercises } from '@/lib/exercise-picker';
 import { formatDate, formatDuration, formatSpan, formatTime, formatVolume, formatWeight, type Unit } from '@/lib/format';
 import { useSettings } from '@/lib/settings';
+import { restLabel } from '@/lib/targets';
 import { goBack } from '@/lib/nav';
 
 function hasValues(s: SetValues) {
@@ -186,6 +190,16 @@ export default function WorkoutScreen() {
           </Card>
         )}
 
+        <View style={styles.workoutNotes}>
+          <NotesField
+            title="Add workout notes"
+            label="Workout notes"
+            placeholder="How did it go? Energy, sleep, what to change next time…"
+            value={w.notes}
+            onChange={(t) => saveWorkoutNotes(db, workoutId, t)}
+          />
+        </View>
+
         {w.exercises.map((we) => (
           <ExerciseBlock
             key={we.id}
@@ -215,10 +229,12 @@ export default function WorkoutScreen() {
               setWorkout((cur) => cur && { ...cur, exercises: cur.exercises.filter((x) => x.id !== we.id) });
             }}
             onCompleted={() => {
-              if (live && settings.restSeconds > 0) {
-                setRest({ endAt: Date.now() + settings.restSeconds * 1000, total: settings.restSeconds });
-              }
+              // The plan's own rest wins, unless the user turned the timer off.
+              const seconds = settings.restSeconds > 0 ? (we.rest_seconds ?? settings.restSeconds) : 0;
+              if (!live) return;
+              setRest(seconds > 0 ? { endAt: Date.now() + seconds * 1000, total: seconds } : null);
             }}
+            onNotes={(t) => saveExerciseNotes(db, we.id, t)}
           />
         ))}
 
@@ -259,6 +275,7 @@ function ExerciseBlock({
   onMode,
   onRemove,
   onCompleted,
+  onNotes,
 }: {
   we: WorkoutExerciseDetail;
   unit: Unit;
@@ -268,6 +285,7 @@ function ExerciseBlock({
   onMode: (mode: TrackingMode) => void;
   onRemove: () => void;
   onCompleted: () => void;
+  onNotes: (text: string) => void;
 }) {
   const ex = getExercise(we.exercise_id);
   // On bodyweight moves the weight column is load added on top of you.
@@ -276,7 +294,8 @@ function ExerciseBlock({
   const planned =
     we.mode === 'weight' && we.target_weight_kg != null ? `${plus}${formatWeight(we.target_weight_kg, unit)} ${unit}` : null;
   let target: string | null = null;
-  if (we.target_seconds) target = `${formatDuration(we.target_seconds)} per set`;
+  if (we.scheme) target = [planned, we.scheme].filter(Boolean).join(' · ');
+  else if (we.target_seconds) target = `${formatDuration(we.target_seconds)} per set`;
   else if (we.target_reps) target = planned ? `${planned} × ${we.target_reps} reps` : `${we.target_reps} reps per set`;
   else if (planned) target = `${planned} per set`;
 
@@ -284,10 +303,15 @@ function ExerciseBlock({
   const hints: (SetValues | null)[] = [];
   we.sets.forEach((s, i) => {
     const above = i > 0 ? we.sets[i - 1] : null;
-    hints.push(
+    const hint =
       we.previous[i] ??
-        (above && hasValues(above) ? above : (hints[i - 1] ?? null)) ??
-        (target ? { weight_kg: we.target_weight_kg, reps: we.target_reps, seconds: we.target_seconds } : null),
+      (above && hasValues(above) ? above : (hints[i - 1] ?? null)) ??
+      (target ? { weight_kg: we.target_weight_kg, reps: we.target_reps, seconds: we.target_seconds } : null);
+    // Book programs use the same exercise with very different targets, so theirs beat last session's reps.
+    hints.push(
+      hint && we.superset
+        ? { ...hint, reps: we.target_reps ?? hint.reps, seconds: we.target_seconds ?? hint.seconds }
+        : hint,
     );
   });
 
@@ -301,15 +325,17 @@ function ExerciseBlock({
           <ExerciseThumb id={we.exercise_id} size={44} />
           <View style={{ flex: 1 }}>
             <Text variant="label" color="accent" numberOfLines={2}>
+              {we.superset ? `${we.superset}. ` : ''}
               {displayName(ex)}
             </Text>
             <Text variant="caption" numberOfLines={2}>
-              {[equipmentLabel(ex), target && `Target ${target}`].filter(Boolean).join(' · ')}
+              {[equipmentLabel(ex), target && `Target ${target}`, restLabel(we)].filter(Boolean).join(' · ')}
             </Text>
           </View>
         </Pressable>
         <IconButton icon="trash" label="Remove exercise" onPress={onRemove} />
       </Row>
+      {we.cue ? <Text variant="caption">{we.cue}</Text> : null}
       <Segmented size="sm" options={modeOptions(ex)} value={we.mode} onChange={onMode} />
 
       <View style={styles.headerRow}>
@@ -344,12 +370,21 @@ function ExerciseBlock({
         />
       ))}
       <Button title="Add set" icon="add" kind="ghost" size="sm" onPress={onAddSet} />
+      {we.previousNote ? <Text variant="caption">Last time: {we.previousNote}</Text> : null}
+      <NotesField
+        title="Add note"
+        label={`Notes for ${displayName(ex)}`}
+        placeholder="Form cues, seat height, how it felt…"
+        value={we.notes}
+        onChange={onNotes}
+      />
     </Card>
   );
 }
 
 const styles = StyleSheet.create({
   name: { fontSize: 26, fontWeight: '800', paddingVertical: Spacing.two, marginTop: Spacing.one },
+  workoutNotes: { marginBottom: Spacing.three },
   summary: { gap: Spacing.three, marginBottom: Spacing.three },
   block: { gap: Spacing.two, marginBottom: Spacing.three, paddingHorizontal: Spacing.two },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, borderRadius: Radius.sm },
