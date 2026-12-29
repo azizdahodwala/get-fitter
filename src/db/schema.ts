@@ -165,7 +165,29 @@ const MIGRATIONS: string[] = [
   DELETE FROM exercise_prefs WHERE exercise_id IN (SELECT old_id FROM exercise_remap);
   DROP TABLE exercise_remap;
   `,
+  // What the book programs need beyond sets and reps (see StarterItem), copied
+  // into workouts started from them, and a note on each exercise of a workout.
+  // "superset" is the order label ("2A"); "weeks" is a JSON array of WeekTarget.
+  `
+  ALTER TABLE routine_exercises ADD COLUMN scheme TEXT;
+  ALTER TABLE routine_exercises ADD COLUMN rest_seconds INTEGER;
+  ALTER TABLE routine_exercises ADD COLUMN rest_max_seconds INTEGER;
+  ALTER TABLE routine_exercises ADD COLUMN superset TEXT;
+  ALTER TABLE routine_exercises ADD COLUMN cue TEXT;
+  ALTER TABLE routine_exercises ADD COLUMN weeks TEXT;
+  ALTER TABLE workout_exercises ADD COLUMN scheme TEXT;
+  ALTER TABLE workout_exercises ADD COLUMN rest_seconds INTEGER;
+  ALTER TABLE workout_exercises ADD COLUMN rest_max_seconds INTEGER;
+  ALTER TABLE workout_exercises ADD COLUMN superset TEXT;
+  ALTER TABLE workout_exercises ADD COLUMN cue TEXT;
+  ALTER TABLE workout_exercises ADD COLUMN notes TEXT;
+  `,
 ];
+
+export const SCHEMA_VERSION = MIGRATIONS.length;
+
+/** The migration that added the plan detail columns. Routines seeded before it can't use them. */
+const PLAN_DETAILS = 4;
 
 /** Migration 3 on its own. Backups made before it can still hold those ids, so importBackup reruns it. */
 export const REMAP_MISSING_GIFS = MIGRATIONS[3];
@@ -187,9 +209,15 @@ export async function migrateDb(db: SQLiteDatabase) {
   }
 }
 
+/** Adds the starter routines introduced since a schema version, for backups made at that version. */
+export async function seedRoutinesSince(db: SQLiteDatabase, version: number) {
+  await seedStarterRoutines(db, STARTER_ROUTINES.filter((r) => (r.since ?? 0) >= version));
+}
+
 async function seedStarterRoutines(db: SQLiteDatabase, routines: StarterRoutine[]) {
   const now = Date.now();
   for (const r of routines) {
+    const detailed = (r.since ?? 0) >= PLAN_DETAILS;
     const { lastInsertRowId } = await db.runAsync(
       'INSERT INTO routines (name, notes, starter_key, level, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
       r.name,
@@ -202,16 +230,31 @@ async function seedStarterRoutines(db: SQLiteDatabase, routines: StarterRoutine[
     let position = 0;
     for (const item of r.items) {
       if (!getExercise(item.id)) continue;
+      const row: Record<string, string | number | null> = {
+        routine_id: lastInsertRowId,
+        exercise_id: item.id,
+        position: position++,
+        sets: item.sets,
+        reps: item.reps ?? null,
+        seconds: item.seconds ?? null,
+      };
+      if (detailed) {
+        row.scheme = item.scheme ?? null;
+        row.rest_seconds = item.rest ?? null;
+        row.rest_max_seconds = item.restMax ?? null;
+        row.superset = item.label ?? null;
+        row.cue = item.cue ?? null;
+        row.weeks = item.weeks ? JSON.stringify(item.weeks) : null;
+      }
+      const cols = Object.keys(row);
       await db.runAsync(
-        'INSERT INTO routine_exercises (routine_id, exercise_id, position, sets, reps, seconds) VALUES (?, ?, ?, ?, ?, ?)',
-        lastInsertRowId,
-        item.id,
-        position++,
-        item.sets,
-        item.reps ?? null,
-        item.seconds ?? null,
+        `INSERT INTO routine_exercises (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`,
+        ...Object.values(row),
       );
     }
+    // The book programs time moves that are usually counted (30 seconds of
+    // push-ups), which shouldn't change how they're logged everywhere else.
+    if (detailed) continue;
     // Remember timed exercises so their first workout logs seconds, not reps.
     for (const item of r.items) {
       if (item.seconds && defaultMode(getExercise(item.id)) !== 'time') {

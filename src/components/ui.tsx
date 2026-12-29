@@ -299,13 +299,14 @@ export function Segmented<T extends string | number>({
 
 /**
  * The ExerciseDB animation. GIFs have a white background, so they always sit on
- * a white tile. `animate` is off in lists to keep scrolling smooth.
+ * a white tile. `animate` is off in lists to keep scrolling smooth. Exercises
+ * without a demo get an icon.
  */
 export function ExerciseThumb({ id, size = 56, animate = false }: { id: string; size?: number; animate?: boolean }) {
   const ex = getExercise(id);
   return (
     <View style={[styles.thumb, { width: size, height: size, borderRadius: size > 100 ? Radius.lg : Radius.sm }]}>
-      {ex ? (
+      {ex?.gif ? (
         <Image
           source={{ uri: ex.gif }}
           style={{ width: '100%', height: '100%' }}
@@ -316,6 +317,8 @@ export function ExerciseThumb({ id, size = 56, animate = false }: { id: string; 
           transition={120}
           accessibilityLabel={`${ex.name} demonstration`}
         />
+      ) : ex ? (
+        <Icon name="dumbbell" size={size * 0.45} color="#9AA0A6" />
       ) : null}
     </View>
   );
@@ -356,5 +359,5 @@ const styles = StyleSheet.create({
   segmented: { flexDirection: 'row', borderRadius: Radius.md, padding: 3 },
   segment: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: Radius.sm },
   segmentText: { fontSize: 14, fontWeight: '600' },
-  thumb: { backgroundColor: '#FFFFFF', overflow: 'hidden' },
+  thumb: { backgroundColor: '#FFFFFF', overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
 });

@@ -1,8 +1,8 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { defaultMode, getExercise, usesWeight, type TrackingMode } from '@/data/catalog';
-import type { Level } from '@/data/programs';
-import { REMAP_MISSING_GIFS } from '@/db/schema';
+import type { Level, WeekTarget } from '@/data/programs';
+import { REMAP_MISSING_GIFS, SCHEMA_VERSION, seedRoutinesSince } from '@/db/schema';
 
 // ---------- Types ----------
 
@@ -16,7 +16,19 @@ export type Routine = {
   updated_at: number;
 };
 
-export type RoutineItem = {
+/** How an exercise is meant to be done, on top of its sets and reps. Set by the book programs. */
+export type PlanDetails = {
+  /** Shown instead of "sets × reps": "2–3 × 10–12", "4 × AMAP". */
+  scheme: string | null;
+  /** Rest after each set, and the top of the range if there is one. Null means the user's own setting. */
+  rest_seconds: number | null;
+  rest_max_seconds: number | null;
+  /** Order label: "1", or "2A" and "2B" for a superset. */
+  superset: string | null;
+  cue: string | null;
+};
+
+export type RoutineItem = PlanDetails & {
   id: number;
   routine_id: number;
   exercise_id: string;
@@ -26,9 +38,12 @@ export type RoutineItem = {
   seconds: number | null;
   /** Planned load per set, if the user set one. */
   weight_kg: number | null;
+  /** Targets that change week by week, replacing sets, reps, seconds and rest. */
+  weeks: WeekTarget[] | null;
 };
 
-export type RoutineItemInput = Pick<RoutineItem, 'exercise_id' | 'sets' | 'reps' | 'seconds' | 'weight_kg'>;
+export type RoutineItemInput = Pick<RoutineItem, 'exercise_id' | 'sets' | 'reps' | 'seconds' | 'weight_kg'> &
+  Partial<PlanDetails & Pick<RoutineItem, 'weeks'>>;
 export type RoutineSummary = Routine & { exerciseIds: string[] };
 
 export type Workout = {
@@ -40,7 +55,7 @@ export type Workout = {
   finished_at: number | null;
 };
 
-export type WorkoutExercise = {
+export type WorkoutExercise = PlanDetails & {
   id: number;
   workout_id: number;
   exercise_id: string;
@@ -49,6 +64,8 @@ export type WorkoutExercise = {
   target_reps: number | null;
   target_seconds: number | null;
   target_weight_kg: number | null;
+  /** What the user wrote about this exercise in this workout. */
+  notes: string | null;
 };
 
 export type SetRow = {
@@ -67,6 +84,8 @@ export type WorkoutExerciseDetail = WorkoutExercise & {
   sets: SetRow[];
   /** Completed sets from the last time this exercise was done, for placeholders. */
   previous: SetValues[];
+  /** The note left on this exercise last time it had one. */
+  previousNote: string | null;
 };
 
 export type WorkoutDetail = Workout & { exercises: WorkoutExerciseDetail[] };
@@ -132,11 +151,40 @@ export async function listRoutines(db: SQLiteDatabase): Promise<RoutineSummary[]
 export async function getRoutine(db: SQLiteDatabase, id: number) {
   const routine = await db.getFirstAsync<Routine>('SELECT * FROM routines WHERE id = ?', id);
   if (!routine) return null;
-  const items = await db.getAllAsync<RoutineItem>(
+  const rows = await db.getAllAsync<Omit<RoutineItem, 'weeks'> & { weeks: string | null }>(
     'SELECT * FROM routine_exercises WHERE routine_id = ? ORDER BY position',
     id,
   );
+  const items: RoutineItem[] = rows.map((r) => ({ ...r, weeks: r.weeks ? JSON.parse(r.weeks) : null }));
   return { routine, items };
+}
+
+/** How many weeks a routine's targets are planned for, or 0 if they never change. */
+export function weekCount(items: Pick<RoutineItem, 'weeks'>[]) {
+  return Math.max(0, ...items.map((it) => it.weeks?.length ?? 0));
+}
+
+/** The item with the targets of one week (0-based) of its plan. */
+export function itemForWeek(it: RoutineItem, week: number): RoutineItem {
+  const target = it.weeks?.[Math.min(week, it.weeks.length - 1)];
+  if (!target) return it;
+  return {
+    ...it,
+    sets: target.sets,
+    reps: target.reps ?? null,
+    seconds: target.seconds ?? null,
+    rest_seconds: target.rest ?? null,
+    rest_max_seconds: null,
+  };
+}
+
+/** The week to do next, assuming the routine is done once a week. */
+export async function nextWeek(db: SQLiteDatabase, routineId: number, weeks: number) {
+  const row = await db.getFirstAsync<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM workouts WHERE routine_id = ? AND finished_at IS NOT NULL',
+    routineId,
+  );
+  return Math.max(0, Math.min(row?.n ?? 0, weeks - 1));
 }
 
 export async function saveRoutine(
@@ -168,7 +216,9 @@ export async function saveRoutine(
     let position = 0;
     for (const it of input.items) {
       await db.runAsync(
-        'INSERT INTO routine_exercises (routine_id, exercise_id, position, sets, reps, seconds, weight_kg) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        `INSERT INTO routine_exercises (routine_id, exercise_id, position, sets, reps, seconds, weight_kg,
+           scheme, rest_seconds, rest_max_seconds, superset, cue, weeks)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id!,
         it.exercise_id,
         position++,
@@ -176,6 +226,12 @@ export async function saveRoutine(
         it.reps,
         it.seconds,
         it.weight_kg,
+        it.scheme ?? null,
+        it.rest_seconds ?? null,
+        it.rest_max_seconds ?? null,
+        it.superset ?? null,
+        it.cue ?? null,
+        it.weeks ? JSON.stringify(it.weeks) : null,
       );
     }
   });
@@ -269,12 +325,26 @@ async function previousSets(db: SQLiteDatabase, exerciseId: string, before: numb
      WHERE s.done = 1 AND s.workout_exercise_id = (
        SELECT we.id FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
        WHERE we.exercise_id = ? AND w.finished_at IS NOT NULL AND w.started_at < ? AND w.id != ?
+         AND EXISTS (SELECT 1 FROM sets d WHERE d.workout_exercise_id = we.id AND d.done = 1)
        ORDER BY w.started_at DESC, we.position DESC LIMIT 1)
      ORDER BY s.position`,
     exerciseId,
     before,
     excludeWorkoutId,
   );
+}
+
+async function previousNote(db: SQLiteDatabase, exerciseId: string, before: number, excludeWorkoutId: number) {
+  const row = await db.getFirstAsync<{ notes: string }>(
+    `SELECT we.notes FROM workout_exercises we JOIN workouts w ON w.id = we.workout_id
+     WHERE we.exercise_id = ? AND we.notes IS NOT NULL
+       AND w.finished_at IS NOT NULL AND w.started_at < ? AND w.id != ?
+     ORDER BY w.started_at DESC, we.position DESC LIMIT 1`,
+    exerciseId,
+    before,
+    excludeWorkoutId,
+  );
+  return row?.notes ?? null;
 }
 
 async function insertWorkoutExercise(
@@ -284,10 +354,12 @@ async function insertWorkoutExercise(
   exerciseId: string,
   mode: TrackingMode,
   setCount: number,
-  target: { reps: number | null; seconds: number | null; weight_kg: number | null },
+  target: Pick<RoutineItem, 'reps' | 'seconds' | 'weight_kg'> & Partial<PlanDetails>,
 ) {
   const { lastInsertRowId } = await db.runAsync(
-    'INSERT INTO workout_exercises (workout_id, exercise_id, position, mode, target_reps, target_seconds, target_weight_kg) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    `INSERT INTO workout_exercises (workout_id, exercise_id, position, mode, target_reps, target_seconds, target_weight_kg,
+       scheme, rest_seconds, rest_max_seconds, superset, cue)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     workoutId,
     exerciseId,
     position,
@@ -295,33 +367,43 @@ async function insertWorkoutExercise(
     target.reps,
     target.seconds,
     target.weight_kg,
+    target.scheme ?? null,
+    target.rest_seconds ?? null,
+    target.rest_max_seconds ?? null,
+    target.superset ?? null,
+    target.cue ?? null,
   );
   for (let i = 0; i < setCount; i++) {
     await db.runAsync('INSERT INTO sets (workout_exercise_id, position) VALUES (?, ?)', lastInsertRowId, i);
   }
 }
 
-/** Starts a workout, optionally pre-filled from a routine. Returns the workout id. */
-export async function startWorkout(db: SQLiteDatabase, routineId?: number) {
+/**
+ * Starts a workout, optionally pre-filled from a routine. Returns the workout id.
+ * `week` (0-based) picks the targets of a routine that changes week by week; by
+ * default it's the one after the last week done.
+ */
+export async function startWorkout(db: SQLiteDatabase, routineId?: number, week?: number) {
   const now = Date.now();
   const routine = routineId ? await getRoutine(db, routineId) : null;
   const prefs = await modePrefs(db);
+  const weeks = weekCount(routine?.items ?? []);
+  const planWeek = routineId && weeks ? (week ?? (await nextWeek(db, routineId, weeks))) : 0;
+  let name = routine?.routine.name ?? defaultWorkoutName(now);
+  if (weeks) name += ` · Week ${planWeek + 1}`;
   let workoutId = 0;
   await db.withTransactionAsync(async () => {
     const res = await db.runAsync(
       'INSERT INTO workouts (routine_id, name, started_at) VALUES (?, ?, ?)',
       routine?.routine.id ?? null,
-      routine?.routine.name ?? defaultWorkoutName(now),
+      name,
       now,
     );
     workoutId = res.lastInsertRowId;
     let position = 0;
-    for (const it of routine?.items ?? []) {
-      await insertWorkoutExercise(db, workoutId, position++, it.exercise_id, itemMode(it, prefs), Math.max(1, it.sets), {
-        reps: it.reps,
-        seconds: it.seconds,
-        weight_kg: it.weight_kg,
-      });
+    for (const planned of routine?.items ?? []) {
+      const it = itemForWeek(planned, planWeek);
+      await insertWorkoutExercise(db, workoutId, position++, it.exercise_id, itemMode(it, prefs), Math.max(1, it.sets), it);
     }
   });
   return workoutId;
@@ -345,6 +427,7 @@ export async function getWorkout(db: SQLiteDatabase, id: number): Promise<Workou
       ...we,
       sets: sets.filter((s) => s.workout_exercise_id === we.id),
       previous: await previousSets(db, we.exercise_id, workout.started_at, id),
+      previousNote: await previousNote(db, we.exercise_id, workout.started_at, id),
     });
   }
   return { ...workout, exercises: detail };
@@ -409,6 +492,15 @@ export async function renameWorkout(db: SQLiteDatabase, id: number, name: string
   await db.runAsync('UPDATE workouts SET name = ? WHERE id = ?', name, id);
 }
 
+/** Blank notes are stored as null, so they never count as a note. */
+export async function saveWorkoutNotes(db: SQLiteDatabase, id: number, notes: string) {
+  await db.runAsync('UPDATE workouts SET notes = ? WHERE id = ?', notes.trim() || null, id);
+}
+
+export async function saveExerciseNotes(db: SQLiteDatabase, workoutExerciseId: number, notes: string) {
+  await db.runAsync('UPDATE workout_exercises SET notes = ? WHERE id = ?', notes.trim() || null, workoutExerciseId);
+}
+
 export async function countDoneSets(db: SQLiteDatabase, workoutId: number) {
   const row = await db.getFirstAsync<{ n: number }>(
     `SELECT COUNT(*) AS n FROM sets s JOIN workout_exercises we ON we.id = s.workout_exercise_id
@@ -418,7 +510,7 @@ export async function countDoneSets(db: SQLiteDatabase, workoutId: number) {
   return row?.n ?? 0;
 }
 
-/** Marks a workout finished, dropping unchecked sets and exercises left empty. */
+/** Marks a workout finished, dropping unchecked sets and exercises left with neither sets nor a note. */
 export async function finishWorkout(db: SQLiteDatabase, id: number) {
   await db.withTransactionAsync(async () => {
     await db.runAsync(
@@ -426,7 +518,8 @@ export async function finishWorkout(db: SQLiteDatabase, id: number) {
       id,
     );
     await db.runAsync(
-      'DELETE FROM workout_exercises WHERE workout_id = ? AND id NOT IN (SELECT workout_exercise_id FROM sets)',
+      `DELETE FROM workout_exercises
+       WHERE workout_id = ? AND notes IS NULL AND id NOT IN (SELECT workout_exercise_id FROM sets)`,
       id,
     );
     await db.runAsync('UPDATE workouts SET finished_at = ? WHERE id = ?', Date.now(), id);
@@ -552,9 +645,15 @@ export async function deleteBodyMetric(db: SQLiteDatabase, id: number) {
 const TABLES = {
   settings: ['key', 'value'],
   routines: ['id', 'name', 'notes', 'starter_key', 'level', 'created_at', 'updated_at'],
-  routine_exercises: ['id', 'routine_id', 'exercise_id', 'position', 'sets', 'reps', 'seconds', 'weight_kg'],
+  routine_exercises: [
+    'id', 'routine_id', 'exercise_id', 'position', 'sets', 'reps', 'seconds', 'weight_kg',
+    'scheme', 'rest_seconds', 'rest_max_seconds', 'superset', 'cue', 'weeks',
+  ],
   workouts: ['id', 'routine_id', 'name', 'notes', 'started_at', 'finished_at'],
-  workout_exercises: ['id', 'workout_id', 'exercise_id', 'position', 'mode', 'target_reps', 'target_seconds', 'target_weight_kg'],
+  workout_exercises: [
+    'id', 'workout_id', 'exercise_id', 'position', 'mode', 'target_reps', 'target_seconds', 'target_weight_kg',
+    'scheme', 'rest_seconds', 'rest_max_seconds', 'superset', 'cue', 'notes',
+  ],
   sets: ['id', 'workout_exercise_id', 'position', 'weight_kg', 'reps', 'seconds', 'done'],
   exercise_prefs: ['exercise_id', 'mode'],
   body_metrics: ['id', 'measured_at', 'weight_kg', 'body_fat', 'waist_cm', 'chest_cm', 'hips_cm', 'arm_cm'],
@@ -566,6 +665,8 @@ type Row = Record<string, string | number | null>;
 export type Backup = {
   app: 'get-fitter';
   version: 1;
+  /** SCHEMA_VERSION of the app that made it. Missing in backups made before version 5. */
+  schema?: number;
   exportedAt: string;
   tables: Record<TableName, Row[]>;
 };
@@ -575,7 +676,7 @@ export async function exportBackup(db: SQLiteDatabase): Promise<Backup> {
   for (const [name, cols] of Object.entries(TABLES) as [TableName, readonly string[]][]) {
     tables[name] = await db.getAllAsync<Row>(`SELECT ${cols.join(', ')} FROM ${name}`);
   }
-  return { app: 'get-fitter', version: 1, exportedAt: new Date().toISOString(), tables };
+  return { app: 'get-fitter', version: 1, schema: SCHEMA_VERSION, exportedAt: new Date().toISOString(), tables };
 }
 
 export function parseBackup(text: string): Backup {
@@ -602,5 +703,7 @@ export async function importBackup(db: SQLiteDatabase, backup: Backup) {
       }
     }
     await db.execAsync(REMAP_MISSING_GIFS);
+    // An older backup doesn't have the routines added since, so put them back.
+    await seedRoutinesSince(db, backup.schema ?? 4);
   });
 }

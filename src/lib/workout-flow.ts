@@ -8,8 +8,8 @@ export function openWorkout(id: number) {
   router.push({ pathname: '/workout/[id]', params: { id: String(id) } });
 }
 
-/** Starts a workout (from a routine or empty), handling one that is already running. */
-export async function startWorkoutFlow(db: SQLiteDatabase, routineId?: number) {
+/** Starts a workout (from a routine or empty), handling one that is already running. See startWorkout for `week`. */
+export async function startWorkoutFlow(db: SQLiteDatabase, routineId?: number, week?: number) {
   const active = await getActiveWorkout(db);
   if (active) {
     const resume = await confirm({
@@ -27,5 +27,5 @@ export async function startWorkoutFlow(db: SQLiteDatabase, routineId?: number) {
     if (!discard) return;
     await deleteWorkout(db, active.id);
   }
-  openWorkout(await startWorkout(db, routineId));
+  openWorkout(await startWorkout(db, routineId, week));
 }

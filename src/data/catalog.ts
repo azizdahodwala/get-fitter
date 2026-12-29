@@ -1,12 +1,14 @@
 // The exercise library. Data and animated demos come from ExerciseDB
 // (https://github.com/exercisedb/exercisedb-api); the JSON is downloaded once
 // with `npm run fetch-exercises` and bundled so the app works offline.
+import { CUSTOM_EXERCISES } from './custom-exercises';
 import raw from './exercises.json';
 import missingGifs from './missing-gifs.json';
 
 export type Exercise = {
   id: string;
   name: string;
+  /** Empty when there is no demo to show. */
   gif: string;
   bodyParts: string[];
   equipment: string[];
@@ -18,12 +20,21 @@ export type Exercise = {
 /** How sets of an exercise are logged. */
 export type TrackingMode = 'weight' | 'reps' | 'time';
 
-export const EXERCISES: readonly Exercise[] = raw as Exercise[];
+/** ExerciseDB plus our own additions, by name. */
+export const EXERCISES: readonly Exercise[] = [...(raw as Exercise[]), ...CUSTOM_EXERCISES]
+  .map((exercise) => ({ exercise, key: exercise.name.toLowerCase() }))
+  .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  .map(({ exercise }) => exercise);
 
 const byId = new Map(EXERCISES.map((e) => [e.id, e]));
 
 export function getExercise(id: string): Exercise | undefined {
   return byId.get(id);
+}
+
+/** Whether we added the exercise ourselves (custom-exercises.ts), rather than ExerciseDB. */
+export function isCustom(e: Exercise) {
+  return e.id.startsWith('gf-');
 }
 
 // Exercises whose demo GIF is gone from the CDN (`npm run check-gifs`). They
@@ -62,7 +73,7 @@ export function displayName(e: Exercise | undefined) {
   return e ? titleCase(e.name) : 'Unknown exercise';
 }
 
-const TIMED = /plank|hold|stretch|wall sit|isometric|dead hang|l-sit|hollow|jog|run\b|running|walk\b|walking(?! lunge)|cycling|bike|elliptical|jump rope|skipping|stepmill|ergometer/i;
+const TIMED = /plank|hold|stretch|wall sit|isometric|dead hang|l-sit|hollow|jog|run\b|running|walk\b|walking(?! (?:lunge|knee))|cycling|bike|elliptical|jump rope|skipping|stepmill|ergometer/i;
 const NO_WEIGHT = new Set([
   'bodyweight',
   'assisted',

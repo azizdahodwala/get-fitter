@@ -109,13 +109,19 @@ export default function HistoryScreen() {
             <View style={{ gap: 2 }}>
               {w.exercises.slice(0, 4).map((e, i) => (
                 <Text key={i} variant="body" color="textSecondary" numberOfLines={1}>
-                  {e.sets} × {displayName(getExercise(e.exercise_id))}
+                  {e.sets ? `${e.sets} × ` : ''}
+                  {displayName(getExercise(e.exercise_id))}
                 </Text>
               ))}
               {w.exercises.length > 4 ? (
                 <Text variant="caption">+{w.exercises.length - 4} more</Text>
               ) : null}
             </View>
+            {w.notes ? (
+              <Text variant="caption" numberOfLines={2}>
+                Notes: {w.notes}
+              </Text>
+            ) : null}
           </Card>
         </Pressable>
       )}
